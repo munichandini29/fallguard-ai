@@ -7,41 +7,46 @@ const DEMO_USERS = {
     pass: "care123",
     role: "CAREGIVER",
     name: "Ananya Rao",
-    title: "Primary Family Caregiver",
     patient: "Mrs. Lakshmi Devi (76 yrs)",
   },
   "doctor@demo.com": {
     pass: "doc123",
     role: "DOCTOR",
     name: "Dr. R. Sharma",
-    title: "Geriatric Specialist",
     patient: "Mrs. Lakshmi Devi (ID: #EL-104)",
   },
   "admin@demo.com": {
     pass: "admin123",
     role: "ADMIN",
     name: "Muni Chandini",
-    title: "System & ML Maintainer",
     patient: "All Fleet Nodes",
   },
 };
 
 export default function App() {
-  // Auth State
   const [user, setUser] = useState(() => {
-    const saved = localStorage.getItem("fallguard_user");
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = localStorage.getItem("fallguard_user");
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      localStorage.removeItem("fallguard_user");
+      return null;
+    }
   });
   const [email, setEmail] = useState("caregiver@demo.com");
   const [password, setPassword] = useState("care123");
   const [rememberMe, setRememberMe] = useState(true);
   const [loginError, setLoginError] = useState("");
 
-  // Navigation & Modal State
   const [tab, setTab] = useState("home");
   const [selectedEvent, setSelectedEvent] = useState(null);
+  const [showTechDrawer, setShowTechDrawer] = useState(true);
 
-  // Live Backend Telemetry
+  // Backend Connection & Error States
+  const [backendStatus, setBackendStatus] = useState("CONNECTING"); // CONNECTING | ONLINE | ERROR
+  const [actionError, setActionError] = useState("");
+  const [simulating, setSimulating] = useState(false);
+
   const [statusData, setStatusData] = useState({
     status: "SAFE",
     battery: 88,
@@ -50,27 +55,21 @@ export default function App() {
     sensitivity: "MEDIUM",
     latest_smv: 1.01,
     latest_confidence: 0.04,
+    model_version: "v1.2-SVM-RBF (SisFall-50Hz)",
     waveform: Array(50).fill(1.0),
   });
   const [alerts, setAlerts] = useState([]);
-  const [simulating, setSimulating] = useState(false);
-
-  // Caregiver Filters & Preferences
-  const [historyFilter, setHistoryFilter] = useState("ALL"); // ALL | TODAY | 7DAYS
-  const [notifPrefs, setNotifPrefs] = useState({ push: true, sms: true, whatsapp: true });
-  const [contacts, setContacts] = useState([
-    { id: 1, name: "Ananya Rao (Daughter)", phone: "+91 98765 43210", relation: "Primary" },
-    { id: 2, name: "Dr. R. Sharma", phone: "+91 91234 56789", relation: "Geriatrician" },
-  ]);
+  const [contacts, setContacts] = useState([]);
   const [newContact, setNewContact] = useState({ name: "", phone: "", relation: "Emergency" });
+  const [historyFilter, setHistoryFilter] = useState("ALL");
+  const [notifPrefs, setNotifPrefs] = useState({ push: true, sms: true, whatsapp: true });
 
-  // Admin Management States
+  // Admin States
   const [devices, setDevices] = useState([
     { id: "ESP32-NODE-01", patient: "Mrs. Lakshmi Devi", fw: "v2.4.1-50Hz", status: "ONLINE", battery: 88 },
     { id: "ESP32-NODE-02", patient: "Mr. Venkat Rao", fw: "v2.4.1-50Hz", status: "ONLINE", battery: 74 },
     { id: "ESP32-NODE-03", patient: "Mrs. Padma Kumari", fw: "v2.3.9-50Hz", status: "OFFLINE", battery: 19 },
   ]);
-  const [modelVersion, setModelVersion] = useState("v1.2-SVM-RBF (SisFall-50Hz)");
   const [retraining, setRetraining] = useState(false);
   const [sysLogs, setSysLogs] = useState([
     "[20:12:04] INFO: FastAPI inference engine active (Latency avg: 42ms)",
@@ -85,21 +84,25 @@ export default function App() {
 
   const fetchAll = async () => {
     try {
-      const [sRes, aRes] = await Promise.all([
+      const [sRes, aRes, cRes] = await Promise.all([
         fetch(`${API_BASE}/api/status`),
         fetch(`${API_BASE}/api/alerts`),
+        fetch(`${API_BASE}/api/contacts`),
       ]);
-      if (sRes.ok) setStatusData(await sRes.json());
-      if (aRes.ok) setAlerts(await aRes.json());
-    } catch (err) {
-      console.error("Telemetry sync error:", err);
+      if (!sRes.ok || !aRes.ok) throw new Error("Server waking up");
+      setStatusData(await sRes.json());
+      setAlerts(await aRes.json());
+      if (cRes.ok) setContacts(await cRes.json());
+      setBackendStatus("ONLINE");
+    } catch {
+      setBackendStatus((prev) => (prev === "ONLINE" ? "ERROR" : "CONNECTING"));
     }
   };
 
   useEffect(() => {
     if (!user) return;
     fetchAll();
-    const timer = setInterval(fetchAll, 2000);
+    const timer = setInterval(fetchAll, 2500);
     return () => clearInterval(timer);
   }, [user]);
 
@@ -134,82 +137,129 @@ export default function App() {
   };
 
   const handleAcknowledge = async (id) => {
-    await fetch(`${API_BASE}/api/alerts/${id}/acknowledge`, { method: "POST" });
-    fetchAll();
+    setActionError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/alerts/${id}/acknowledge`, { method: "POST" });
+      if (!res.ok) throw new Error("Failed to acknowledge alert");
+      await fetchAll();
+    } catch (err) {
+      setActionError(err.message);
+    }
   };
 
   const handleResetSafe = async () => {
-    await fetch(`${API_BASE}/api/reset-status`, { method: "POST" });
-    fetchAll();
+    setActionError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/reset-status`, { method: "POST" });
+      if (!res.ok) throw new Error("Failed to reset status");
+      await fetchAll();
+    } catch (err) {
+      setActionError(err.message);
+    }
   };
 
   const runModelSimulation = async (type) => {
     setSimulating(true);
-    const acc = [];
-    const gyro = [];
-    for (let i = 0; i < 100; i++) {
-      if (type === "FALL") {
-        if (i < 35) {
-          acc.push([0.05, 0.04, 1.0]);
-          gyro.push([2, 3, 1]);
-        } else if (i < 45) {
-          acc.push([0.1, 0.1, 0.35]);
-          gyro.push([45, 60, 30]);
-        } else if (i < 53) {
-          acc.push([3.55, 1.2, 2.4]);
-          gyro.push([240, 190, 150]);
+    setActionError("");
+    try {
+      const acc = [];
+      const gyro = [];
+      for (let i = 0; i < 100; i++) {
+        if (type === "FALL") {
+          if (i < 35) {
+            acc.push([0.05, 0.04, 1.0]);
+            gyro.push([2, 3, 1]);
+          } else if (i < 45) {
+            acc.push([0.1, 0.1, 0.35]);
+            gyro.push([45, 60, 30]);
+          } else if (i < 53) {
+            acc.push([3.55, 1.2, 2.4]);
+            gyro.push([240, 190, 150]);
+          } else {
+            acc.push([0.98, 0.05, 0.04]);
+            gyro.push([1, 1, 0]);
+          }
         } else {
-          acc.push([0.98, 0.05, 0.04]);
-          gyro.push([1, 1, 0]);
+          const spike = i >= 40 && i <= 52 ? 1.75 : 1.02;
+          acc.push([0.08, 0.06, spike]);
+          gyro.push([15, 20, 10]);
         }
-      } else {
-        const spike = i >= 40 && i <= 52 ? 1.75 : 1.02;
-        acc.push([0.08, 0.06, spike]);
-        gyro.push([15, 20, 10]);
       }
+      const res = await fetch(`${API_BASE}/api/predict-window`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acc, gyro, battery: statusData.battery }),
+      });
+      if (!res.ok) throw new Error("AI inference request failed. Please retry.");
+      await fetchAll();
+    } catch (err) {
+      setActionError(err.message || "Network error during simulation");
+    } finally {
+      setSimulating(false);
     }
-    await fetch(`${API_BASE}/api/predict-window`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ acc, gyro, battery: statusData.battery }),
-    });
-    await fetchAll();
-    setSimulating(false);
   };
 
   const updateSensitivity = async (level) => {
-    await fetch(`${API_BASE}/api/settings`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sensitivity: level }),
-    });
-    fetchAll();
+    setActionError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sensitivity: level }),
+      });
+      if (!res.ok) throw new Error("Failed to update sensitivity");
+      await fetchAll();
+    } catch (err) {
+      setActionError(err.message);
+    }
   };
 
-  const triggerRetrain = () => {
+  const handleAddContact = async () => {
+    if (!newContact.name || !newContact.phone) return;
+    setActionError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/contacts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newContact),
+      });
+      if (!res.ok) throw new Error("Could not save contact");
+      setNewContact({ name: "", phone: "", relation: "Emergency" });
+      await fetchAll();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const triggerRetrain = async () => {
     setRetraining(true);
-    setSysLogs((prev) => [`[${new Date().toLocaleTimeString()}] INFO: Retraining SVM RBF classifier on updated SisFall windows...`, ...prev]);
-    setTimeout(() => {
-      setModelVersion("v1.3-SVM-RBF (Retrained • Recall 97.8%)");
-      setSysLogs((prev) => [`[${new Date().toLocaleTimeString()}] SUCCESS: Model v1.3 deployed (FPR: 1.6%, Recall: 97.8%)`, ...prev]);
+    setSysLogs((prev) => [`[${new Date().toLocaleTimeString()}] INFO: Retraining SVM RBF classifier on SisFall windows...`, ...prev]);
+    try {
+      const res = await fetch(`${API_BASE}/api/retrain`, { method: "POST" });
+      if (!res.ok) throw new Error("Retrain failed");
+      const data = await res.json();
+      setSysLogs((prev) => [`[${new Date().toLocaleTimeString()}] SUCCESS: Deployed ${data.model_version}`, ...prev]);
+      await fetchAll();
+    } catch (err) {
+      setSysLogs((prev) => [`[${new Date().toLocaleTimeString()}] ERROR: ${err.message}`, ...prev]);
+    } finally {
       setRetraining(false);
-    }, 1500);
+    }
   };
 
-  // ==================== 1. LOGIN SCREEN ====================
+  // ==================== LOGIN SCREEN ====================
   if (!user) {
     return (
       <div className="min-h-screen bg-[#060b16] text-slate-100 flex items-center justify-center p-4 relative overflow-hidden">
-        {/* Subtle AI Background Glows */}
         <div className="absolute -top-32 -left-32 w-96 h-96 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-cyan-500/15 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="w-full max-w-md bg-slate-900/75 backdrop-blur-xl border border-slate-800/90 rounded-3xl p-8 shadow-2xl relative z-10">
+        <div className="w-full max-w-md bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-3xl p-8 shadow-2xl relative z-10">
           <div className="text-center mb-6">
-            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 font-black text-2xl shadow-lg shadow-emerald-500/20 mb-3">
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 font-black text-2xl mb-3">
               FG
             </div>
-            <h1 className="text-2xl font-extrabold tracking-tight bg-gradient-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
+            <h1 className="text-2xl font-extrabold bg-gradient-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
               FallGuard AI
             </h1>
             <p className="text-xs text-slate-400 mt-1">Intelligent Fall Detection for Elderly Care</p>
@@ -222,7 +272,7 @@ export default function App() {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950/90 border border-slate-800 text-sm focus:outline-none focus:border-cyan-500"
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm focus:outline-none focus:border-cyan-500"
                 required
               />
             </div>
@@ -232,7 +282,7 @@ export default function App() {
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-xl bg-slate-950/90 border border-slate-800 text-sm focus:outline-none focus:border-cyan-500"
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm focus:outline-none focus:border-cyan-500"
                 required
               />
             </div>
@@ -247,21 +297,20 @@ export default function App() {
                 />
                 Remember me
               </label>
-              <span className="text-emerald-400/80">SDG 3 • Edge AI v1.2</span>
+              <span className="text-emerald-400/80">SDG 3 • Capstone Demo</span>
             </div>
 
             {loginError && <p className="text-xs text-red-400 bg-red-950/40 p-2 rounded-lg">{loginError}</p>}
 
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-bold text-sm shadow-lg shadow-cyan-500/20 transition"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-bold text-sm transition"
             >
               Sign In to Portal
             </button>
           </form>
 
-          {/* Demo Logins Section */}
-          <div className="mt-6 pt-5 border-t border-slate-800/80">
+          <div className="mt-6 pt-5 border-t border-slate-800">
             <p className="text-[11px] uppercase tracking-wider text-slate-400 text-center mb-3">
               Demo Logins (1-Click Presentation Access)
             </p>
@@ -269,21 +318,21 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => quickDemoLogin("caregiver@demo.com")}
-                className="py-2 px-2 rounded-xl bg-slate-950 hover:bg-emerald-950/50 border border-slate-800 hover:border-emerald-500/50 text-xs font-semibold text-emerald-400 transition"
+                className="py-2.5 rounded-xl bg-slate-950 hover:bg-emerald-950/50 border border-slate-800 hover:border-emerald-500/50 text-xs font-semibold text-emerald-400 transition"
               >
                 Caregiver
               </button>
               <button
                 type="button"
                 onClick={() => quickDemoLogin("doctor@demo.com")}
-                className="py-2 px-2 rounded-xl bg-slate-950 hover:bg-cyan-950/50 border border-slate-800 hover:border-cyan-500/50 text-xs font-semibold text-cyan-400 transition"
+                className="py-2.5 rounded-xl bg-slate-950 hover:bg-cyan-950/50 border border-slate-800 hover:border-cyan-500/50 text-xs font-semibold text-cyan-400 transition"
               >
                 Doctor
               </button>
               <button
                 type="button"
                 onClick={() => quickDemoLogin("admin@demo.com")}
-                className="py-2 px-2 rounded-xl bg-slate-950 hover:bg-purple-950/50 border border-slate-800 hover:border-purple-500/50 text-xs font-semibold text-purple-400 transition"
+                className="py-2.5 rounded-xl bg-slate-950 hover:bg-purple-950/50 border border-slate-800 hover:border-purple-500/50 text-xs font-semibold text-purple-400 transition"
               >
                 Admin
               </button>
@@ -294,11 +343,11 @@ export default function App() {
     );
   }
 
-  // ==================== SHARED METRICS & HELPERS ====================
   const isFall = statusData.status === "FALL_DETECTED";
   const pendingAlert = alerts.find((a) => a.status === "PENDING");
   const currentActivity = isFall ? "Fall Impact Detected" : statusData.latest_smv > 1.25 ? "Walking" : "Resting";
   const riskScore = Math.min(94, 38 + alerts.length * 14);
+  const primaryPhone = contacts[0]?.phone || "+91 98765 43210";
 
   const filteredAlerts = alerts.filter((a) => {
     if (historyFilter === "ALL") return true;
@@ -331,63 +380,91 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#060b16] text-slate-100 font-sans">
-      {/* ==================== TOP NAVBAR ==================== */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-900/80 backdrop-blur-xl px-4 md:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 font-black flex items-center justify-center">
-            FG
+      {/* ==================== TOP NAVBAR (Mobile Scrollable) ==================== */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/90 backdrop-blur-xl px-4 md:px-8 py-3">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 font-black flex items-center justify-center">
+              FG
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-base md:text-lg text-emerald-400">FallGuard AI</span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full border ${
+                    backendStatus === "ONLINE"
+                      ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                      : "bg-amber-500/10 text-amber-300 border-amber-500/30"
+                  }`}
+                >
+                  {backendStatus === "ONLINE" ? "● Live" : "○ Waking Server..."}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 hidden sm:block">{user.patient}</p>
+            </div>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-lg text-emerald-400">FallGuard AI</span>
-              <span className="flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                Live 50Hz
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="text-right hidden sm:block">
+              <p className="text-xs font-semibold text-slate-200">{user.name}</p>
+              <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                {user.role}
               </span>
             </div>
-            <p className="text-[11px] text-slate-400">{user.patient}</p>
+            <button
+              onClick={handleLogout}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-red-950/60 hover:text-red-300 border border-slate-700 text-xs font-semibold"
+            >
+              Logout
+            </button>
           </div>
         </div>
 
-        <nav className="flex flex-wrap items-center gap-1.5">
+        {/* Scrollable Nav Pills */}
+        <nav className="max-w-6xl mx-auto mt-2.5 flex gap-2 overflow-x-auto pb-1">
           {navItems.map(([key, label]) => (
             <button
               key={key}
               onClick={() => setTab(key)}
-              className={`px-3 py-1.5 rounded-xl text-xs md:text-sm font-medium transition ${
+              className={`px-3.5 py-1.5 rounded-xl text-xs md:text-sm font-medium whitespace-nowrap transition ${
                 tab === key
                   ? "bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold"
-                  : "bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+                  : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
               }`}
             >
               {label}
             </button>
           ))}
         </nav>
-
-        <div className="flex items-center gap-3">
-          <div className="text-right hidden sm:block">
-            <p className="text-xs font-semibold text-slate-200">{user.name}</p>
-            <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-              {user.role}
-            </span>
-          </div>
-          <button
-            onClick={handleLogout}
-            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-red-950/60 hover:text-red-300 border border-slate-700 text-xs font-semibold transition"
-          >
-            Logout
-          </button>
-        </div>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 md:p-6 space-y-6">
-        {/* ==================== A. CAREGIVER SCREENS ==================== */}
+      <main className="max-w-6xl mx-auto p-4 md:p-6 space-y-5">
+        {/* Render Cold-Start / Error Banner */}
+        {backendStatus !== "ONLINE" && (
+          <div className="rounded-2xl bg-amber-950/50 border border-amber-500/40 px-4 py-3 flex items-center justify-between gap-3 text-xs text-amber-200">
+            <span>
+              ⏳ Connecting to Render cloud backend ({API_BASE})... Free instances take ~25 seconds to wake up on first load.
+            </span>
+            <button onClick={fetchAll} className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-bold shrink-0">
+              Retry Now
+            </button>
+          </div>
+        )}
+
+        {actionError && (
+          <div className="rounded-2xl bg-red-950/60 border border-red-500/50 px-4 py-3 flex items-center justify-between text-xs text-red-200">
+            <span>⚠️ {actionError}</span>
+            <button onClick={() => setActionError("")} className="font-bold">
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* ==================== CAREGIVER HOME (Clean Primary View + Collapsible Demo Drawer) ==================== */}
         {tab === "home" && (
           <>
-            {/* Status Hero Card */}
             <div
-              className={`rounded-3xl p-6 md:p-8 border-2 backdrop-blur-xl transition-all ${
+              className={`rounded-3xl p-6 md:p-8 border-2 transition-all ${
                 isFall
                   ? "bg-red-950/65 border-red-500 animate-pulse shadow-2xl shadow-red-500/20"
                   : "bg-emerald-950/25 border-emerald-500/50"
@@ -396,36 +473,34 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <span className="text-[11px] uppercase tracking-widest px-3 py-1 rounded-full bg-slate-950/80 text-slate-300 border border-slate-800">
-                    Live Wearable Status • {currentActivity}
+                    {currentActivity} • Battery {statusData.battery}%
                   </span>
                   <h2 className="text-3xl md:text-4xl font-black mt-3">
                     {isFall ? "🚨 FALL DETECTED!" : "✅ Safe – Monitoring Active"}
                   </h2>
                   <p className="text-xs md:text-sm text-slate-300 mt-2">
-                    Last updated: {new Date(statusData.last_seen).toLocaleTimeString()} • Peak SMV:{" "}
-                    <strong className="text-white">{statusData.latest_smv}g</strong> • Battery:{" "}
-                    <strong className="text-emerald-400">{statusData.battery}%</strong> ({statusData.signal})
+                    Last checked: {new Date(statusData.last_seen).toLocaleTimeString()} • Signal: {statusData.signal}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap gap-2.5">
                   <a
-                    href="tel:+919876543210"
-                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:opacity-90 text-white font-bold text-sm shadow-lg"
+                    href={`tel:${primaryPhone.replace(/\s+/g, "")}`}
+                    className="px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-bold text-sm shadow-lg"
                   >
-                    📞 Call Elderly
+                    📞 Call Elderly ({primaryPhone})
                   </a>
                   {isFall && (
                     <button
                       onClick={() => (pendingAlert ? handleAcknowledge(pendingAlert.id) : handleResetSafe())}
-                      className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm"
+                      className="px-5 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm"
                     >
-                      ✓ Acknowledge
+                      ✓ Acknowledge Alert
                     </button>
                   )}
                   <button
                     onClick={() => setTab("history")}
-                    className="px-4 py-2.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 font-semibold text-sm"
+                    className="px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 font-semibold text-sm"
                   >
                     View History
                   </button>
@@ -433,71 +508,33 @@ export default function App() {
               </div>
             </div>
 
-            {/* Live Motion Chart + Recent Alerts Grid */}
-            <div className="grid lg:grid-cols-5 gap-6">
-              <div className="lg:col-span-3 bg-slate-900/70 backdrop-blur-xl border border-slate-800 rounded-2xl p-5">
-                <div className="flex items-center justify-between mb-3">
-                  <div>
-                    <h3 className="font-bold text-sm">Live Motion Waveform (SMV in g)</h3>
-                    <p className="text-xs text-slate-400">Real-time 50Hz MPU6050 acceleration magnitude</p>
-                  </div>
-                  <span className="text-xs font-mono text-cyan-400">SMV: {statusData.latest_smv}g</span>
-                </div>
-                <div className="bg-slate-950/90 border border-slate-800/80 rounded-xl p-3">
-                  <svg viewBox="0 0 500 130" className="w-full h-36">
-                    <line x1="0" y1="100" x2="500" y2="100" stroke="#1e293b" strokeDasharray="4" />
-                    <polyline
-                      fill="none"
-                      stroke={isFall ? "#ef4444" : "#10b981"}
-                      strokeWidth="2.5"
-                      points={statusData.waveform
-                        .map((val, idx) => `${idx * 10},${120 - Math.min(val, 4.2) * 26}`)
-                        .join(" ")}
-                    />
-                  </svg>
-                </div>
-
-                {/* AI Pipeline Simulator */}
-                <div className="mt-4 pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-slate-400">End-to-End AI Test:</span>
-                  <div className="flex gap-2">
-                    <button
-                      disabled={simulating}
-                      onClick={() => runModelSimulation("NORMAL")}
-                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs font-semibold"
-                    >
-                      Simulate Quick Sit (ADL)
-                    </button>
-                    <button
-                      disabled={simulating}
-                      onClick={() => runModelSimulation("FALL")}
-                      className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold"
-                    >
-                      Simulate Hard Fall
-                    </button>
-                  </div>
-                </div>
+            {/* Recent Alerts Card */}
+            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="font-bold text-sm">Recent Fall Alerts</h3>
+                <button onClick={() => setTab("history")} className="text-xs text-cyan-400 hover:underline">
+                  Full History →
+                </button>
               </div>
-
-              {/* Recent 4 Alerts */}
-              <div className="lg:col-span-2 bg-slate-900/70 backdrop-blur-xl border border-slate-800 rounded-2xl p-5">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-bold text-sm">Recent Alerts</h3>
-                  <button onClick={() => setTab("history")} className="text-xs text-cyan-400 hover:underline">
-                    See all
-                  </button>
-                </div>
-                <div className="space-y-2.5">
+              {alerts.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No alerts loaded yet. Use the Demo & Technical panel below to simulate a fall event.
+                </p>
+              ) : (
+                <div className="grid sm:grid-cols-2 gap-3">
                   {alerts.slice(0, 4).map((a) => (
-                    <div key={a.id} className="p-3 rounded-xl bg-slate-950/90 border border-slate-800/80 flex items-center justify-between">
+                    <div
+                      key={a.id}
+                      className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center justify-between"
+                    >
                       <div>
-                        <p className="text-xs font-semibold">
-                          {a.severity} • {a.smv_peak}g
+                        <p className="text-xs font-bold">
+                          {a.severity} Impact ({a.smv_peak}g)
                         </p>
                         <p className="text-[11px] text-slate-400">{new Date(a.timestamp).toLocaleString()}</p>
                       </div>
                       <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${
                           a.status === "PENDING" ? "bg-red-500/20 text-red-400" : "bg-emerald-500/20 text-emerald-400"
                         }`}
                       >
@@ -506,13 +543,67 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-              </div>
+              )}
+            </div>
+
+            {/* Collapsible Demo & Technical Telemetry Section */}
+            <div className="bg-slate-900/50 border border-slate-800/80 rounded-2xl p-4">
+              <button
+                onClick={() => setShowTechDrawer(!showTechDrawer)}
+                className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-400"
+              >
+                <span>⚙️ Demo Simulator & Edge Telemetry (50Hz MPU6050)</span>
+                <span>{showTechDrawer ? "Hide ▲" : "Show ▼"}</span>
+              </button>
+
+              {showTechDrawer && (
+                <div className="mt-4 pt-4 border-t border-slate-800 grid lg:grid-cols-5 gap-4 items-center">
+                  <div className="lg:col-span-3 bg-slate-950 border border-slate-800 rounded-xl p-3">
+                    <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                      <span>Acceleration Magnitude (SMV)</span>
+                      <span className="text-cyan-400 font-mono">Peak: {statusData.latest_smv}g</span>
+                    </div>
+                    <svg viewBox="0 0 500 100" className="w-full h-24">
+                      <line x1="0" y1="80" x2="500" y2="80" stroke="#1e293b" strokeDasharray="4" />
+                      <polyline
+                        fill="none"
+                        stroke={isFall ? "#ef4444" : "#10b981"}
+                        strokeWidth="2.5"
+                        points={statusData.waveform
+                          .map((val, idx) => `${idx * 10},${92 - Math.min(val, 4.2) * 20}`)
+                          .join(" ")}
+                      />
+                    </svg>
+                  </div>
+
+                  <div className="lg:col-span-2 flex flex-col gap-2.5">
+                    <p className="text-xs text-slate-400">
+                      Send a 100-sample (2-sec @ 50Hz) motion window to the FastAPI SVM classifier:
+                    </p>
+                    <button
+                      disabled={simulating}
+                      onClick={() => runModelSimulation("NORMAL")}
+                      className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-emerald-400 text-xs font-bold"
+                    >
+                      {simulating ? "Processing..." : "Simulate Quick Sit (Non-Fall ADL)"}
+                    </button>
+                    <button
+                      disabled={simulating}
+                      onClick={() => runModelSimulation("FALL")}
+                      className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold"
+                    >
+                      {simulating ? "Running SVM Model..." : "🚨 Simulate Hard Fall Event"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </>
         )}
 
+        {/* ==================== ALERT HISTORY ==================== */}
         {tab === "history" && (
-          <div className="bg-slate-900/70 backdrop-blur-xl border border-slate-800 rounded-2xl p-6">
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
               <h2 className="text-xl font-bold">Fall Alert History</h2>
               <div className="flex gap-2">
@@ -537,7 +628,7 @@ export default function App() {
               {filteredAlerts.map((a) => (
                 <div
                   key={a.id}
-                  className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-wrap items-center justify-between gap-4"
+                  className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-4"
                 >
                   <div>
                     <div className="flex items-center gap-2">
@@ -551,14 +642,13 @@ export default function App() {
                       <span className="text-sm font-bold">{new Date(a.timestamp).toLocaleString()}</span>
                     </div>
                     <p className="text-xs text-slate-400 mt-1">
-                      Peak Impact: <strong>{a.smv_peak}g</strong> • Tilt: <strong>{a.tilt_angle}°</strong> • Inactivity:{" "}
-                      <strong>{a.inactivity_sec}s</strong> • AI Confidence:{" "}
+                      Peak Impact: <strong>{a.smv_peak}g</strong> • Tilt: <strong>{a.tilt_angle}°</strong> • AI Confidence:{" "}
                       <strong>{(a.confidence * 100).toFixed(1)}%</strong>
                     </p>
                   </div>
                   <div className="flex gap-2">
                     <a
-                      href="tel:+919876543210"
+                      href={`tel:${primaryPhone.replace(/\s+/g, "")}`}
                       className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold"
                     >
                       📞 Call Now
@@ -578,8 +668,9 @@ export default function App() {
           </div>
         )}
 
+        {/* ==================== DEVICE STATUS ==================== */}
         {tab === "device" && (
-          <div className="grid md:grid-cols-4 gap-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
               <p className="text-xs text-slate-400">Wearable Battery</p>
               <p className="text-3xl font-black text-emerald-400 mt-1">{statusData.battery}%</p>
@@ -588,7 +679,7 @@ export default function App() {
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
               <p className="text-xs text-slate-400">Last Seen</p>
               <p className="text-lg font-bold mt-1">{new Date(statusData.last_seen).toLocaleTimeString()}</p>
-              <p className="text-xs text-emerald-400 mt-2">Heartbeat active</p>
+              <p className="text-xs text-emerald-400 mt-2">50Hz stream active</p>
             </div>
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
               <p className="text-xs text-slate-400">Current Activity</p>
@@ -598,6 +689,7 @@ export default function App() {
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between">
               <p className="text-xs text-slate-400">Buzzer & Alert Test</p>
               <button
+                disabled={simulating}
                 onClick={() => runModelSimulation("FALL")}
                 className="mt-3 w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-bold text-xs"
               >
@@ -607,14 +699,14 @@ export default function App() {
           </div>
         )}
 
-        {/* ==================== B. DOCTOR / HEALTHCARE SCREENS ==================== */}
+        {/* ==================== DOCTOR PORTAL ==================== */}
         {tab === "doc_dash" && (
           <div className="space-y-6">
             <div className="grid md:grid-cols-3 gap-4">
               <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
                 <p className="text-xs text-slate-400">Patient Overview</p>
                 <h3 className="text-lg font-bold mt-1">Mrs. Lakshmi Devi (76F)</h3>
-                <p className="text-xs text-slate-400 mt-1">History: Mild postural hypotension • Lives alone</p>
+                <p className="text-xs text-slate-400 mt-1">Postural hypotension • Lives independently</p>
               </div>
               <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
                 <p className="text-xs text-slate-400">Calculated Fall Risk Score</p>
@@ -622,46 +714,21 @@ export default function App() {
                 <p className="text-xs text-slate-400 mt-1">Moderate-High Geriatric Risk Index</p>
               </div>
               <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
-                <p className="text-xs text-slate-400">Total Falls (Last 30 Days)</p>
+                <p className="text-xs text-slate-400">Total Falls (30 Days)</p>
                 <p className="text-3xl font-black text-cyan-400 mt-1">{alerts.length}</p>
                 <p className="text-xs text-emerald-400 mt-1">Avg caregiver response: 18 sec</p>
               </div>
             </div>
 
-            {/* Severity Distribution */}
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
-              <h3 className="font-bold text-sm mb-3">Fall Severity Distribution</h3>
-              <div className="space-y-2.5 text-xs">
-                <div>
-                  <div className="flex justify-between mb-1">
-                    <span>Critical Impact (&gt;3.2g + &gt;80° Tilt)</span>
-                    <span className="text-red-400 font-bold">60%</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                    <div className="h-full bg-red-500 w-[60%]" />
-                  </div>
-                </div>
-                <div>
-                  <div className="flex justify-between mb-1">
-                    <span>Moderate Impact (2.6g – 3.2g)</span>
-                    <span className="text-amber-400 font-bold">40%</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                    <div className="h-full bg-amber-400 w-[40%]" />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Recent High-Confidence Falls (Click for 2-sec Window Details) */}
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
               <h3 className="font-bold text-sm mb-3">Recent High-Confidence Falls (Click row to inspect 2s window features)</h3>
               <div className="space-y-2">
                 {alerts.map((a) => (
                   <button
                     key={a.id}
+                    type="button"
                     onClick={() => setSelectedEvent(a)}
-                    className="w-full text-left p-3.5 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-2 transition"
+                    className="w-full text-left p-3.5 rounded-xl bg-slate-950 hover:bg-slate-900 border border-slate-800 flex flex-wrap items-center justify-between gap-2 transition"
                   >
                     <div>
                       <span className="text-xs font-bold text-cyan-400">Event #{a.id}</span> •{" "}
@@ -683,33 +750,25 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-xl font-bold">Clinical Gait & Fall Analytics</h2>
-                <p className="text-xs text-slate-400">Comparison vs Previous Month: -25% nocturnal fall incidence</p>
+                <p className="text-xs text-slate-400">Month-over-month comparison: -25% nocturnal fall incidence</p>
               </div>
               <button
                 onClick={() => window.print()}
                 className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-xs"
               >
-                📄 Export Clinical Report (PDF)
+                📄 Print / Save PDF Report
               </button>
             </div>
-
             <div className="grid md:grid-cols-2 gap-6">
-              <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-4">
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4">
                 <h4 className="text-xs font-bold text-slate-300 mb-3">Weekly Fall Frequency Trend</h4>
                 <svg viewBox="0 0 300 110" className="w-full h-32">
                   <polyline fill="none" stroke="#22d3ee" strokeWidth="3" points="20,30 90,55 160,40 230,75 280,85" />
                 </svg>
-                <div className="flex justify-between text-[10px] text-slate-500">
-                  <span>Week 1</span>
-                  <span>Week 2</span>
-                  <span>Week 3</span>
-                  <span>Current</span>
-                </div>
               </div>
-
-              <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2.5 text-xs">
-                <h4 className="font-bold text-slate-300">Time-of-Day Risk Distribution</h4>
-                <p>🌅 Morning (06:00 – 12:00): <strong>45%</strong> (Highest – orthostatic transition)</p>
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5 text-xs">
+                <h4 className="font-bold text-slate-300">Time-of-Day Risk Breakdown</h4>
+                <p>🌅 Morning (06:00 – 12:00): <strong>45%</strong> (Orthostatic transition)</p>
                 <p>☀️ Afternoon (12:00 – 18:00): <strong>15%</strong></p>
                 <p>🌙 Night (18:00 – 06:00): <strong>40%</strong> (Washroom mobility)</p>
               </div>
@@ -723,10 +782,11 @@ export default function App() {
             <p className="text-xs text-slate-400 mb-4">Select any event to inspect extracted 2-second feature vector</p>
             <div className="space-y-2.5">
               {alerts.map((a) => (
-                <div
+                <button
                   key={a.id}
+                  type="button"
                   onClick={() => setSelectedEvent(a)}
-                  className="cursor-pointer p-4 rounded-xl bg-slate-950 hover:border-cyan-500/60 border border-slate-800 flex justify-between items-center"
+                  className="w-full text-left p-4 rounded-xl bg-slate-950 hover:border-cyan-500/60 border border-slate-800 flex justify-between items-center"
                 >
                   <div>
                     <p className="text-sm font-bold">{new Date(a.timestamp).toLocaleString()}</p>
@@ -735,13 +795,13 @@ export default function App() {
                     </p>
                   </div>
                   <span className="text-xs text-cyan-400 font-semibold">Inspect Window →</span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
         )}
 
-        {/* ==================== C. ADMIN / SYSTEM SCREENS ==================== */}
+        {/* ==================== ADMIN PORTAL ==================== */}
         {tab === "adm_dash" && (
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
@@ -760,8 +820,8 @@ export default function App() {
               <p className="text-xs text-slate-400 mt-1">False Positive Rate: 1.8%</p>
             </div>
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
-              <p className="text-xs text-slate-400">System Uptime</p>
-              <p className="text-3xl font-black text-emerald-400 mt-1">99.94%</p>
+              <p className="text-xs text-slate-400">Backend Status</p>
+              <p className="text-3xl font-black text-emerald-400 mt-1">{backendStatus}</p>
               <p className="text-xs text-slate-400 mt-1">Render FastAPI + SQLite</p>
             </div>
           </div>
@@ -769,7 +829,10 @@ export default function App() {
 
         {tab === "adm_devices" && (
           <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 space-y-3">
-            <h2 className="text-xl font-bold mb-2">Wearable Fleet Management</h2>
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-xl font-bold">Wearable Fleet Management</h2>
+              <span className="text-[11px] px-2.5 py-1 rounded bg-slate-800 text-slate-400">Fleet Simulation View</span>
+            </div>
             {devices.map((d) => (
               <div key={d.id} className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -807,14 +870,14 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-xl font-bold">AI Model & Inference Logs</h2>
-                <p className="text-xs text-cyan-400 mt-1">Active Classifier: {modelVersion}</p>
+                <p className="text-xs text-cyan-400 mt-1">Active Classifier: {statusData.model_version}</p>
               </div>
               <button
                 disabled={retraining}
                 onClick={triggerRetrain}
                 className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-bold text-xs"
               >
-                {retraining ? "Retraining SVM..." : "⚡ Retrain Classifier Model"}
+                {retraining ? "Retraining on Server..." : "⚡ Retrain SVM Model"}
               </button>
             </div>
             <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-300 space-y-1.5">
@@ -827,7 +890,10 @@ export default function App() {
 
         {tab === "adm_users" && (
           <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 space-y-5">
-            <h2 className="text-xl font-bold">User & Role Assignment</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-bold">User & Role Assignment</h2>
+              <span className="text-[11px] px-2.5 py-1 rounded bg-slate-800 text-slate-400">Demo Session State</span>
+            </div>
             <div className="grid sm:grid-cols-4 gap-2">
               <input
                 placeholder="Full Name"
@@ -886,7 +952,7 @@ export default function App() {
             </div>
 
             <div>
-              <h3 className="text-sm font-bold mb-2">Fall Detection Sensitivity (SVM Threshold)</h3>
+              <h3 className="text-sm font-bold mb-2">Fall Detection Sensitivity (Saved to Backend)</h3>
               <div className="flex gap-2">
                 {["LOW", "MEDIUM", "HIGH"].map((lvl) => (
                   <button
@@ -922,7 +988,7 @@ export default function App() {
             </div>
 
             <div>
-              <h3 className="text-sm font-bold mb-2">Emergency Contacts</h3>
+              <h3 className="text-sm font-bold mb-2">Emergency Contacts (Saved to SQLite)</h3>
               <div className="space-y-2 mb-3">
                 {contacts.map((c) => (
                   <div key={c.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex justify-between text-xs">
@@ -947,14 +1013,10 @@ export default function App() {
                   className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs"
                 />
                 <button
-                  onClick={() => {
-                    if (!newContact.name || !newContact.phone) return;
-                    setContacts([...contacts, { id: Date.now(), ...newContact }]);
-                    setNewContact({ name: "", phone: "", relation: "Emergency" });
-                  }}
+                  onClick={handleAddContact}
                   className="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
                 >
-                  + Add Contact
+                  + Save Contact
                 </button>
               </div>
             </div>

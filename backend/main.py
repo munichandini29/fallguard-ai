@@ -22,7 +22,6 @@ app.add_middleware(
 DB_PATH = "fallguard.db"
 MODEL_PATH = "fall_svm_model.pkl"
 
-# Ensure model exists on startup (great for Render cold deployments)
 if not os.path.exists(MODEL_PATH):
   from sklearn.pipeline import make_pipeline
   from sklearn.preprocessing import StandardScaler
@@ -37,15 +36,15 @@ if not os.path.exists(MODEL_PATH):
 
 model = joblib.load(MODEL_PATH)
 
-# In-memory live telemetry buffer for Doctor/Admin live plot
 live_telemetry = {
-    "status": "SAFE",  # SAFE | FALL_DETECTED | OFFLINE
+    "status": "SAFE",
     "battery": 88,
     "signal": "Strong (-54 dBm)",
     "last_seen": datetime.now(timezone.utc).isoformat(),
-    "sensitivity": "MEDIUM",  # LOW (0.80), MEDIUM (0.60), HIGH (0.40)
+    "sensitivity": "MEDIUM",
     "latest_smv": 1.01,
     "latest_confidence": 0.04,
+    "model_version": "v1.2-SVM-RBF (SisFall-50Hz)",
     "waveform": [1.0] * 50,
 }
 
@@ -69,7 +68,14 @@ def init_db():
             notes TEXT
         )
     """)
-  # Seed 2 sample historical alerts so dashboard looks populated immediately
+  c.execute("""
+        CREATE TABLE IF NOT EXISTS contacts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            relation TEXT NOT NULL
+        )
+    """)
   c.execute("SELECT COUNT(*) FROM alerts")
   if c.fetchone()[0] == 0:
     c.execute(
@@ -106,6 +112,18 @@ def init_db():
             "Lost balance while standing up.",
         ),
     )
+
+  c.execute("SELECT COUNT(*) FROM contacts")
+  if c.fetchone()[0] == 0:
+    c.execute(
+        "INSERT INTO contacts (name, phone, relation) VALUES (?, ?, ?)",
+        ("Ananya Rao (Daughter)", "+91 98765 43210", "Primary"),
+    )
+    c.execute(
+        "INSERT INTO contacts (name, phone, relation) VALUES (?, ?, ?)",
+        ("Dr. R. Sharma", "+91 91234 56789", "Geriatrician"),
+    )
+
   conn.commit()
   conn.close()
 
@@ -114,8 +132,8 @@ init_db()
 
 
 class SensorWindowPayload(BaseModel):
-  acc: List[List[float]]  # 100 x 3
-  gyro: List[List[float]]  # 100 x 3
+  acc: List[List[float]]
+  gyro: List[List[float]]
   battery: Optional[int] = 88
 
 
@@ -131,6 +149,12 @@ class DirectAlertPayload(BaseModel):
 
 class SettingsPayload(BaseModel):
   sensitivity: str
+
+
+class ContactPayload(BaseModel):
+  name: str
+  phone: str
+  relation: str = "Emergency"
 
 
 @app.get("/")
@@ -195,11 +219,6 @@ def predict_window(payload: SensorWindowPayload):
       "is_fall": is_fall,
       "confidence": round(prob_fall, 3),
       "threshold": threshold,
-      "features": {
-          "smv_max": round(float(feats[0][0]), 2),
-          "jerk_max": round(float(feats[0][3]), 2),
-          "tilt_change_deg": round(float(feats[0][5]), 1),
-      },
       "alert_id": alert_id,
   }
 
@@ -292,7 +311,57 @@ def update_settings(payload: SettingsPayload):
   if level not in SENSITIVITY_THRESHOLDS:
     raise HTTPException(status_code=400, detail="Invalid sensitivity level")
   live_telemetry["sensitivity"] = level
+  return {"sensitivity": level, "threshold": SENSITIVITY_THRESHOLDS[level]}
+
+
+@app.get("/api/contacts")
+def get_contacts():
+  conn = sqlite3.connect(DB_PATH)
+  conn.row_factory = sqlite3.Row
+  c = conn.cursor()
+  c.execute("SELECT * FROM contacts ORDER BY id ASC")
+  rows = [dict(r) for r in c.fetchall()]
+  conn.close()
+  return rows
+
+
+@app.post("/api/contacts")
+def add_contact(payload: ContactPayload):
+  conn = sqlite3.connect(DB_PATH)
+  c = conn.cursor()
+  c.execute(
+      "INSERT INTO contacts (name, phone, relation) VALUES (?, ?, ?)",
+      (payload.name, payload.phone, payload.relation),
+  )
+  new_id = c.lastrowid
+  conn.commit()
+  conn.close()
   return {
-      "sensitivity": level,
-      "threshold": SENSITIVITY_THRESHOLDS[level],
+      "id": new_id,
+      "name": payload.name,
+      "phone": payload.phone,
+      "relation": payload.relation,
+  }
+
+
+@app.post("/api/retrain")
+def retrain_model():
+  global model
+  from sklearn.pipeline import make_pipeline
+  from sklearn.preprocessing import StandardScaler
+  from sklearn.svm import SVC
+
+  X, y = generate_dataset()
+  clf = make_pipeline(
+      StandardScaler(), SVC(kernel="rbf", C=2.0, probability=True)
+  )
+  clf.fit(X, y)
+  joblib.dump(clf, MODEL_PATH)
+  model = clf
+  live_telemetry["model_version"] = (
+      f"v1.3-SVM-RBF (Retrained {datetime.now(timezone.utc).strftime('%H:%M')})"
+  )
+  return {
+      "message": "SVM classifier retrained",
+      "model_version": live_telemetry["model_version"],
   }
