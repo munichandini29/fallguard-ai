@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "author": "Muni Chandini",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0 },
+    { "type": "wokwi-mpu6050", "id": "imu", "top": -110, "left": 140 },
+    { "type": "wokwi-led", "id": "led_green", "top": 130, "left": -110, "attrs": { "color": "green" } },
+    { "type": "wokwi-led", "id": "led_red", "top": 130, "left": -70, "attrs": { "color": "red" } },
+    { "type": "wokwi-led", "id": "led_blue", "top": 130, "left": -30, "attrs": { "color": "blue" } },
+    { "type": "wokwi-buzzer", "id": "buzzer", "top": 120, "left": 150 },
+    { "type": "wokwi-pushbutton", "id": "btn_fall", "top": 20, "left": -130, "attrs": { "color": "red", "label": "SIMULATE FALL" } },
+    { "type": "wokwi-pushbutton", "id": "btn_normal", "top": 70, "left": -130, "attrs": { "color": "green", "label": "NORMAL WALK" } }
+  ],
+  "connections": [
+    [ "imu:VCC", "esp:3V3", "red", [] ],
+    [ "imu:GND", "esp:GND.1", "black", [] ],
+    [ "imu:SDA", "esp:21", "blue", [] ],
+    [ "imu:SCL", "esp:22", "yellow", [] ],
+    [ "led_green:A", "esp:25", "green", [] ],
+    [ "led_green:C", "esp:GND.1", "black", [] ],
+    [ "led_red:A", "esp:26", "red", [] ],
+    [ "led_red:C", "esp:GND.1", "black", [] ],
+    [ "led_blue:A", "esp:33", "blue", [] ],
+    [ "led_blue:C", "esp:GND.1", "black", [] ],
+    [ "buzzer:1", "esp:32", "orange", [] ],
+    [ "buzzer:2", "esp:GND.1", "black", [] ],
+    [ "btn_fall:1.l", "esp:27", "red", [] ],
+    [ "btn_fall:2.l", "esp:GND.1", "black", [] ],
+    [ "btn_normal:1.l", "esp:14", "green", [] ],
+    [ "btn_normal:2.l", "esp:GND.1", "black", [] ]
+  ]
+}
