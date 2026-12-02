@@ -290,7 +290,6 @@ def init_db():
         ],
     )
   else:
-    # Ensure existing caregiver sees all 3 default patients
     c.execute(
         "UPDATE users SET assigned_patient_ids = '1,2,3' WHERE email ="
         " 'caregiver@demo.com' AND assigned_patient_ids = '1,2'"
@@ -387,7 +386,6 @@ def health():
 @app.get("/api/bootstrap")
 def bootstrap_data():
   conn = get_db()
-  # Auto-heal inconsistent patient status if no PENDING alerts exist
   for p in conn.execute("SELECT id, status FROM patients").fetchall():
     pending_cnt = conn.execute(
         "SELECT COUNT(*) as cnt FROM alerts WHERE patient_id = ? AND status ="
@@ -554,6 +552,23 @@ def predict_window(payload: SensorWindowPayload):
   conn.commit()
   conn.close()
   return {"is_fall": is_fall, "debounced": debounced, "alert_id": alert_id}
+
+
+@app.get("/api/trigger-alert")
+def trigger_alert_get(
+    patient_id: int = 1,
+    smv_peak: float = 3.65,
+    tilt_angle: float = 84.0,
+    confidence: float = 0.97,
+    inactivity_sec: int = 18,
+):
+  conn = get_db()
+  alert_id, debounced = record_or_debounce_fall(
+      conn, patient_id, smv_peak, tilt_angle, confidence, inactivity_sec
+  )
+  conn.commit()
+  conn.close()
+  return {"alert_id": alert_id, "debounced": debounced}
 
 
 @app.post("/api/trigger-alert")
