@@ -52,19 +52,6 @@ def get_db():
 
 
 def init_db():
-  # Reset schema if upgrading from single-patient v1 table
-  if os.path.exists(DB_PATH):
-    try:
-      conn = get_db()
-      cols = [
-          r["name"] for r in conn.execute("PRAGMA table_info(alerts)").fetchall()
-      ]
-      conn.close()
-      if "patient_id" not in cols:
-        os.remove(DB_PATH)
-    except Exception:
-      pass
-
   conn = get_db()
   c = conn.cursor()
 
@@ -107,8 +94,7 @@ def init_db():
             tilt_angle REAL NOT NULL,
             inactivity_sec INTEGER DEFAULT 15,
             status TEXT DEFAULT 'PENDING',
-            doctor_reviewed INTEGER DEFAULT 0,
-            doctor_comment TEXT DEFAULT ''
+            doctor_reviewed INTEGER DEFAULT 0
         )
     """)
 
@@ -139,83 +125,97 @@ def init_db():
             name TEXT NOT NULL,
             email TEXT NOT NULL,
             role TEXT NOT NULL,
-            assigned_patients TEXT NOT NULL
+            assigned_patient_ids TEXT NOT NULL
         )
     """)
 
   if c.execute("SELECT COUNT(*) FROM patients").fetchone()[0] == 0:
     now_iso = datetime.now(timezone.utc).isoformat()
-    patients_seed = [
-        (
-            "Mrs. Lakshmi Devi",
-            76,
-            "Female",
-            "O+",
-            "Postural Hypotension, Mild Osteoporosis",
-            "Amlodipine 5mg, Aspirin 75mg (Blood Thinner)",
-            "Penicillin",
-            78,
-            "Postural hypotension (+30), 2 falls in 30 days (+28), Morning transition risk (+20)",
-            "Monitor blood pressure before morning walk. Ensure bathroom night-light stays on; patient is on low-dose blood thinners so check for head bumps after any slip.",
-            "SAFE",
-            "ON_BODY",
-            88,
-            "Strong (-54 dBm)",
-            now_iso,
-            1.01,
-            0.04,
-        ),
-        (
-            "Mr. Venkat Rao",
-            81,
-            "Male",
-            "B+",
-            "Type 2 Diabetes, Benign Vertigo",
-            "Metformin 500mg, Betahistine 16mg",
-            "None",
-            62,
-            "Vertigo episodes (+27), Nocturnal washroom trips (+20), Age >80 (+15)",
-            "Assist when rising from bed at night. Keep walker within arm's reach near bedside.",
-            "SAFE",
-            "ON_BODY",
-            72,
-            "Good (-63 dBm)",
-            now_iso,
-            1.02,
-            0.03,
-        ),
-        (
-            "Mrs. Padma Kumari",
-            73,
-            "Female",
-            "A+",
-            "Hypertension, Early Arthritis",
-            "Telmisartan 40mg, Calcium + D3",
-            "Sulfa drugs",
-            41,
-            "Joint stiffness (+21), 1 minor slip in 60 days (+20)",
-            "Encourage slow posture transitions. Wearable battery needs charging soon.",
-            "SAFE",
-            "OFF_BODY",
-            17,
-            "Weak (-78 dBm)",
-            now_iso,
-            0.99,
-            0.02,
-        ),
-    ]
     c.executemany(
         """
             INSERT INTO patients (name, age, gender, blood_group, conditions, medications, allergies, risk_score, risk_factors, doctor_notes, status, worn_status, battery, signal, last_seen, latest_smv, latest_confidence)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        patients_seed,
+        [
+            (
+                "Mrs. Lakshmi Devi",
+                76,
+                "Female",
+                "O+",
+                "Postural Hypotension, Mild Osteoporosis",
+                "Amlodipine 5mg, Aspirin 75mg (Blood Thinner)",
+                "Penicillin",
+                78,
+                (
+                    "Postural hypotension (+30), 2 falls in 30 days (+28),"
+                    " Morning risk (+20)"
+                ),
+                (
+                    "Monitor blood pressure before morning walk. Patient is on"
+                    " blood thinners—check for head bumps after any slip."
+                ),
+                "SAFE",
+                "ON_BODY",
+                88,
+                "Strong (-54 dBm)",
+                now_iso,
+                1.01,
+                0.04,
+            ),
+            (
+                "Mr. Venkat Rao",
+                81,
+                "Male",
+                "B+",
+                "Type 2 Diabetes, Benign Vertigo",
+                "Metformin 500mg, Betahistine 16mg",
+                "None",
+                62,
+                (
+                    "Vertigo episodes (+27), Nocturnal washroom trips (+20),"
+                    " Age >80 (+15)"
+                ),
+                (
+                    "Assist when rising from bed at night. Keep walker within"
+                    " arm's reach."
+                ),
+                "SAFE",
+                "ON_BODY",
+                72,
+                "Good (-63 dBm)",
+                now_iso,
+                1.02,
+                0.03,
+            ),
+            (
+                "Mrs. Padma Kumari",
+                73,
+                "Female",
+                "A+",
+                "Hypertension, Early Arthritis",
+                "Telmisartan 40mg, Calcium + D3",
+                "Sulfa drugs",
+                41,
+                "Joint stiffness (+21), 1 minor slip in 60 days (+20)",
+                (
+                    "Encourage slow posture transitions. Wearable battery"
+                    " needs charging soon."
+                ),
+                "SAFE",
+                "OFF_BODY",
+                17,
+                "Weak (-78 dBm)",
+                now_iso,
+                0.99,
+                0.02,
+            ),
+        ],
     )
 
     c.executemany(
         """
-            INSERT INTO alerts (patient_id, timestamp, last_triggered, trigger_count, severity, clinical_summary, motionless_after, time_pattern, confidence, smv_peak, tilt_angle, inactivity_sec, status, doctor_reviewed, doctor_comment)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO alerts (patient_id, timestamp, last_triggered, trigger_count, severity, clinical_summary, motionless_after, time_pattern, confidence, smv_peak, tilt_angle, inactivity_sec, status, doctor_reviewed)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
@@ -224,7 +224,10 @@ def init_db():
                 "2026-11-29T07:14:28Z",
                 2,
                 "HIGH",
-                "High-impact lateral fall followed by 24s of stillness (possible orthostatic dizziness).",
+                (
+                    "High-impact lateral fall followed by 24s of stillness"
+                    " (possible orthostatic dizziness)."
+                ),
                 1,
                 "Morning (06:00–10:00)",
                 0.96,
@@ -233,24 +236,6 @@ def init_db():
                 24,
                 "ACKNOWLEDGED",
                 1,
-                "Checked vitals; advised slower sit-to-stand transition.",
-            ),
-            (
-                1,
-                "2026-11-30T22:42:10Z",
-                "2026-11-30T22:42:10Z",
-                1,
-                "MODERATE",
-                "Moderate-impact backward slip; patient resumed minor movement within 12s.",
-                0,
-                "Nighttime (21:00–05:00)",
-                0.89,
-                2.95,
-                76.0,
-                12,
-                "ACKNOWLEDGED",
-                0,
-                "",
             ),
             (
                 2,
@@ -258,7 +243,10 @@ def init_db():
                 "2026-12-01T02:18:11Z",
                 2,
                 "HIGH",
-                "Sudden balance loss during nighttime movement with 19s post-fall inactivity.",
+                (
+                    "Sudden balance loss during nighttime movement with 19s"
+                    " post-fall inactivity."
+                ),
                 1,
                 "Nighttime (21:00–05:00)",
                 0.94,
@@ -267,7 +255,6 @@ def init_db():
                 19,
                 "ACKNOWLEDGED",
                 1,
-                "Adjusted evening vertigo dose timing.",
             ),
         ],
     )
@@ -277,7 +264,6 @@ def init_db():
         " ?, ?)",
         [
             (1, "Ananya Rao (Daughter)", "+91 98765 43210", "Primary Family"),
-            (1, "Dr. R. Sharma", "+91 91234 56789", "Geriatrician"),
             (2, "Karthik Rao (Son)", "+91 98450 11223", "Primary Family"),
             (3, "Suresh Kumar (Spouse)", "+91 99001 44556", "Primary Family"),
         ],
@@ -295,28 +281,19 @@ def init_db():
     )
 
     c.executemany(
-        "INSERT INTO users (name, email, role, assigned_patients) VALUES (?, ?,"
+        "INSERT INTO users (name, email, role, assigned_patient_ids) VALUES (?, ?,"
         " ?, ?)",
         [
-            (
-                "Ananya Rao",
-                "caregiver@demo.com",
-                "CAREGIVER",
-                "Mrs. Lakshmi Devi, Mr. Venkat Rao",
-            ),
-            (
-                "Dr. R. Sharma",
-                "doctor@demo.com",
-                "DOCTOR",
-                "All Geriatric Ward Patients",
-            ),
-            (
-                "Muni Chandini",
-                "admin@demo.com",
-                "ADMIN",
-                "System & Hardware Fleet",
-            ),
+            ("Ananya Rao", "caregiver@demo.com", "CAREGIVER", "1,2,3"),
+            ("Dr. R. Sharma", "doctor@demo.com", "DOCTOR", "1,2,3"),
+            ("Muni Chandini", "admin@demo.com", "ADMIN", "1,2,3"),
         ],
+    )
+  else:
+    # Ensure existing caregiver sees all 3 default patients
+    c.execute(
+        "UPDATE users SET assigned_patient_ids = '1,2,3' WHERE email ="
+        " 'caregiver@demo.com' AND assigned_patient_ids = '1,2'"
     )
 
   conn.commit()
@@ -339,7 +316,6 @@ class SensorWindowPayload(BaseModel):
   patient_id: int = 1
   acc: List[List[float]]
   gyro: List[List[float]]
-  battery: Optional[int] = None
 
 
 class DirectAlertPayload(BaseModel):
@@ -352,7 +328,7 @@ class DirectAlertPayload(BaseModel):
 
 
 class AlertActionPayload(BaseModel):
-  action: str  # ACKNOWLEDGED | FALSE_ALARM
+  action: str
 
 
 class DoctorNotePayload(BaseModel):
@@ -366,6 +342,16 @@ class PatientProfilePayload(BaseModel):
   blood_group: str
 
 
+class NewPatientPayload(BaseModel):
+  name: str
+  age: int
+  gender: str = "Female"
+  blood_group: str = "O+"
+  conditions: str
+  medications: str
+  allergies: str = "None"
+
+
 class ContactPayload(BaseModel):
   patient_id: int
   name: str
@@ -375,14 +361,17 @@ class ContactPayload(BaseModel):
 
 class DeviceAssignPayload(BaseModel):
   patient_id: Optional[int] = None
-  worn_status: Optional[str] = None
 
 
 class UserPayload(BaseModel):
   name: str
   email: str
   role: str
-  assigned_patients: str
+  assigned_patient_ids: str
+
+
+class UserAssignPayload(BaseModel):
+  assigned_patient_ids: str
 
 
 class ConfigPayload(BaseModel):
@@ -398,11 +387,27 @@ def health():
 @app.get("/api/bootstrap")
 def bootstrap_data():
   conn = get_db()
+  # Auto-heal inconsistent patient status if no PENDING alerts exist
+  for p in conn.execute("SELECT id, status FROM patients").fetchall():
+    pending_cnt = conn.execute(
+        "SELECT COUNT(*) as cnt FROM alerts WHERE patient_id = ? AND status ="
+        " 'PENDING'",
+        (p["id"],),
+    ).fetchone()["cnt"]
+    if pending_cnt == 0 and p["status"] == "FALL_DETECTED":
+      conn.execute(
+          "UPDATE patients SET status = 'SAFE' WHERE id = ?", (p["id"],)
+      )
+    elif pending_cnt > 0 and p["status"] != "FALL_DETECTED":
+      conn.execute(
+          "UPDATE patients SET status = 'FALL_DETECTED' WHERE id = ?",
+          (p["id"],),
+      )
+  conn.commit()
+
   patients = [
       dict(r)
-      for r in conn.execute(
-          "SELECT * FROM patients ORDER BY risk_score DESC"
-      ).fetchall()
+      for r in conn.execute("SELECT * FROM patients ORDER BY id ASC").fetchall()
   ]
   alerts = [
       dict(r)
@@ -443,7 +448,6 @@ def record_or_debounce_fall(
   now_iso = now_dt.isoformat()
   cooldown = system_config["cooldown_sec"]
 
-  # Check if there is an active PENDING alert within cooldown window (Debouncing)
   existing = conn.execute(
       "SELECT * FROM alerts WHERE patient_id = ? AND status = 'PENDING' ORDER"
       " BY id DESC LIMIT 1",
@@ -461,8 +465,8 @@ def record_or_debounce_fall(
           (now_iso, new_count, round(max_smv, 2), existing["id"]),
       )
       conn.execute(
-          "UPDATE patients SET status = 'FALL_DETECTED', last_seen = ?,"
-          " latest_smv = ? WHERE id = ?",
+          "UPDATE patients SET status = 'FALL_DETECTED', worn_status ="
+          " 'ON_BODY', last_seen = ?, latest_smv = ? WHERE id = ?",
           (now_iso, round(max_smv, 2), patient_id),
       )
       return existing["id"], True
@@ -507,10 +511,15 @@ def record_or_debounce_fall(
   alert_id = cur.lastrowid
 
   conn.execute(
-      "UPDATE patients SET status = 'FALL_DETECTED', last_seen = ?,"
-      " latest_smv = ?, latest_confidence = ?, risk_score = MIN(99, risk_score"
-      " + 6) WHERE id = ?",
+      "UPDATE patients SET status = 'FALL_DETECTED', worn_status = 'ON_BODY',"
+      " last_seen = ?, latest_smv = ?, latest_confidence = ?, risk_score ="
+      " MIN(99, risk_score + 6) WHERE id = ?",
       (now_iso, round(smv_peak, 2), round(confidence, 3), patient_id),
+  )
+  conn.execute(
+      "UPDATE devices SET worn_status = 'ON_BODY', status = 'ONLINE' WHERE"
+      " patient_id = ?",
+      (patient_id,),
   )
   return alert_id, False
 
@@ -520,9 +529,7 @@ def predict_window(payload: SensorWindowPayload):
   acc = np.array(payload.acc, dtype=float)
   gyro = np.array(payload.gyro, dtype=float)
   if acc.shape[0] < 20:
-    raise HTTPException(
-        status_code=400, detail="Insufficient samples in window"
-    )
+    raise HTTPException(status_code=400, detail="Insufficient samples")
 
   feats = extract_features(acc, gyro).reshape(1, -1)
   prob_fall = float(model.predict_proba(feats)[0][1])
@@ -546,12 +553,7 @@ def predict_window(payload: SensorWindowPayload):
     )
   conn.commit()
   conn.close()
-  return {
-      "is_fall": is_fall,
-      "debounced": debounced,
-      "alert_id": alert_id,
-      "confidence": round(prob_fall, 3),
-  }
+  return {"is_fall": is_fall, "debounced": debounced, "alert_id": alert_id}
 
 
 @app.post("/api/trigger-alert")
@@ -573,9 +575,6 @@ def trigger_alert(payload: DirectAlertPayload):
 @app.post("/api/alerts/{alert_id}/resolve")
 def resolve_alert(alert_id: int, payload: AlertActionPayload):
   action = payload.action.upper()
-  if action not in ("ACKNOWLEDGED", "FALSE_ALARM"):
-    raise HTTPException(status_code=400, detail="Invalid resolution action")
-
   conn = get_db()
   alert = conn.execute(
       "SELECT * FROM alerts WHERE id = ?", (alert_id,)
@@ -585,7 +584,6 @@ def resolve_alert(alert_id: int, payload: AlertActionPayload):
     raise HTTPException(status_code=404, detail="Alert not found")
 
   conn.execute("UPDATE alerts SET status = ? WHERE id = ?", (action, alert_id))
-  # Check if any other pending alerts remain for this patient
   remaining = conn.execute(
       "SELECT COUNT(*) as cnt FROM alerts WHERE patient_id = ? AND status ="
       " 'PENDING'",
@@ -603,7 +601,7 @@ def resolve_alert(alert_id: int, payload: AlertActionPayload):
     )
   conn.commit()
   conn.close()
-  return {"status": action, "patient_safe": remaining == 0}
+  return {"status": action}
 
 
 @app.post("/api/alerts/{alert_id}/review")
@@ -615,6 +613,40 @@ def doctor_review_alert(alert_id: int):
   conn.commit()
   conn.close()
   return {"reviewed": True}
+
+
+@app.post("/api/patients")
+def create_patient(payload: NewPatientPayload):
+  now_iso = datetime.now(timezone.utc).isoformat()
+  conn = get_db()
+  cur = conn.cursor()
+  cur.execute(
+      """
+        INSERT INTO patients (name, age, gender, blood_group, conditions, medications, allergies, risk_score, risk_factors, doctor_notes, status, worn_status, battery, signal, last_seen, latest_smv, latest_confidence)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 45, 'Newly enrolled patient — baseline monitoring active', 'Initial geriatric assessment pending.', 'SAFE', 'OFF_BODY', 100, 'Standby', ?, 1.0, 0.02)
+    """,
+      (
+          payload.name,
+          payload.age,
+          payload.gender,
+          payload.blood_group,
+          payload.conditions,
+          payload.medications,
+          payload.allergies,
+          now_iso,
+      ),
+  )
+  new_pid = cur.lastrowid
+  for u in conn.execute("SELECT * FROM users").fetchall():
+    ids = [x for x in u["assigned_patient_ids"].split(",") if x]
+    ids.append(str(new_pid))
+    conn.execute(
+        "UPDATE users SET assigned_patient_ids = ? WHERE id = ?",
+        (",".join(ids), u["id"]),
+    )
+  conn.commit()
+  conn.close()
+  return {"id": new_pid}
 
 
 @app.post("/api/patients/{patient_id}/notes")
@@ -671,11 +703,7 @@ def assign_device(device_id: str, payload: DeviceAssignPayload):
     conn.close()
     raise HTTPException(status_code=404, detail="Device not found")
 
-  worn = (
-      payload.worn_status
-      if payload.worn_status
-      else ("ON_BODY" if payload.patient_id else "UNASSIGNED")
-  )
+  worn = "ON_BODY" if payload.patient_id else "UNASSIGNED"
   status = "ONLINE" if payload.patient_id else "STANDBY"
   conn.execute(
       "UPDATE devices SET patient_id = ?, worn_status = ?, status = ? WHERE id"
@@ -696,13 +724,25 @@ def assign_device(device_id: str, payload: DeviceAssignPayload):
 def add_user(payload: UserPayload):
   conn = get_db()
   conn.execute(
-      "INSERT INTO users (name, email, role, assigned_patients) VALUES (?, ?, ?,"
-      " ?)",
-      (payload.name, payload.email, payload.role, payload.assigned_patients),
+      "INSERT INTO users (name, email, role, assigned_patient_ids) VALUES (?, ?,"
+      " ?, ?)",
+      (payload.name, payload.email, payload.role, payload.assigned_patient_ids),
   )
   conn.commit()
   conn.close()
   return {"added": True}
+
+
+@app.post("/api/users/{user_id}/assign")
+def update_user_assignments(user_id: int, payload: UserAssignPayload):
+  conn = get_db()
+  conn.execute(
+      "UPDATE users SET assigned_patient_ids = ? WHERE id = ?",
+      (payload.assigned_patient_ids, user_id),
+  )
+  conn.commit()
+  conn.close()
+  return {"updated": True}
 
 
 @app.post("/api/config")
